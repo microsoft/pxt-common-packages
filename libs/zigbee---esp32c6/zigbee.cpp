@@ -4,11 +4,11 @@
 #include "esp_zigbee_core.h"
 #include "ha/esp_zigbee_ha_standard.h"
 #include "freertos/queue.h"
-#include "nvs_flash.h"
 #include <string.h>
 #endif
 
 extern "C" int pxt_802154_claim(int mode);
+extern "C" void pxt_nvs_ensure_init(void);
 
 namespace _zigbee {
 
@@ -22,6 +22,8 @@ static constexpr uint16_t CUSTOM_CLUSTER_ID = 0xFC00;
 static constexpr uint8_t CUSTOM_CMD_ID = 0x00;
 static constexpr int MAX_ZB_PACKET_LEN = 200;
 static constexpr uint32_t RX_QUEUE_DEPTH = 16;
+static constexpr uint32_t ZB_TASK_STACK_BYTES = 6144;
+static constexpr UBaseType_t ZB_TASK_PRIORITY = 5;
 
 /** Get event source ID for Zigbee events. */
 //%
@@ -206,11 +208,7 @@ class EspZigbeeController {
         if (!rxQueue)
             rxQueue = xQueueCreate(RX_QUEUE_DEPTH, sizeof(ZbRxItem));
 
-        esp_err_t nvsErr = nvs_flash_init();
-        if (nvsErr == ESP_ERR_NVS_NO_FREE_PAGES || nvsErr == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-            nvs_flash_erase();
-            nvs_flash_init();
-        }
+        pxt_nvs_ensure_init();
 
         if (channel < 11) channel = 11;
         if (channel > 26) channel = 26;
@@ -223,7 +221,7 @@ class EspZigbeeController {
         if (esp_zb_platform_config(&platCfg) != ESP_OK)
             return -1;
 
-        xTaskCreate(zigbeeTask, "zb_main", 6144, NULL, 5, NULL);
+        xTaskCreate(zigbeeTask, "zb_main", ZB_TASK_STACK_BYTES, NULL, ZB_TASK_PRIORITY, NULL);
         initialized = true;
         return 0;
     }

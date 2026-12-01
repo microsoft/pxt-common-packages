@@ -2,7 +2,6 @@
 
 #if CONFIG_BT_NIMBLE_ENABLED
 #include "esp_log.h"
-#include "nvs_flash.h"
 #include "freertos/queue.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -10,8 +9,11 @@
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include <atomic>
 #include <string.h>
 #endif
+
+extern "C" void pxt_nvs_ensure_init(void);
 
 namespace _ble {
 
@@ -47,12 +49,12 @@ struct AdvRxItem {
 };
 
 class EspBleController {
-    bool initialized = false;
-    bool synced = false;
-    bool connected = false;
-    bool uartAdvertising = false;
-    bool beaconAdvertising = false;
-    bool scanning = false;
+    std::atomic<bool> initialized{false};
+    std::atomic<bool> synced{false};
+    std::atomic<bool> connected{false};
+    std::atomic<bool> uartAdvertising{false};
+    std::atomic<bool> beaconAdvertising{false};
+    std::atomic<bool> scanning{false};
 
     uint8_t ownAddrType = BLE_OWN_ADDR_PUBLIC;
     uint16_t connHandle = BLE_HS_CONN_HANDLE_NONE;
@@ -101,7 +103,7 @@ class EspBleController {
         return 0;
     }
 
-    void startUartAdvertisingLocked() {
+    void beginUartAdvertising() {
         if (!synced)
             return;
         ble_gap_adv_stop();
@@ -124,7 +126,7 @@ class EspBleController {
         ble_gap_adv_start(ownAddrType, NULL, BLE_HS_FOREVER, &advParams, onGapEvent, NULL);
     }
 
-    void startBeaconAdvertisingLocked() {
+    void beginBeaconAdvertising() {
         if (!synced || beaconPayloadLen == 0)
             return;
         ble_gap_adv_stop();
@@ -154,7 +156,7 @@ class EspBleController {
         ble_gap_adv_start(ownAddrType, NULL, BLE_HS_FOREVER, &advParams, onGapEvent, NULL);
     }
 
-    void startScanningLocked() {
+    void beginScanning() {
         if (!synced)
             return;
         struct ble_gap_disc_params discParams = {};
@@ -200,7 +202,7 @@ class EspBleController {
                 self.connected = false;
                 self.connHandle = BLE_HS_CONN_HANDLE_NONE;
                 if (self.uartAdvertising)
-                    self.startUartAdvertisingLocked();
+                    self.beginUartAdvertising();
             }
             break;
 
@@ -209,7 +211,7 @@ class EspBleController {
             self.connHandle = BLE_HS_CONN_HANDLE_NONE;
             pxt::raiseEvent(BLE_EVENT_SOURCE_ID, BLE_EVT_DISCONNECTED);
             if (self.uartAdvertising)
-                self.startUartAdvertisingLocked();
+                self.beginUartAdvertising();
             break;
 
         case BLE_GAP_EVENT_DISC: {
@@ -236,11 +238,11 @@ class EspBleController {
         ble_hs_id_infer_auto(0, &self.ownAddrType);
         self.synced = true;
         if (self.uartAdvertising)
-            self.startUartAdvertisingLocked();
+            self.beginUartAdvertising();
         else if (self.beaconAdvertising)
-            self.startBeaconAdvertisingLocked();
+            self.beginBeaconAdvertising();
         if (self.scanning)
-            self.startScanningLocked();
+            self.beginScanning();
     }
 
     static void bleHostTask(void *param) {
@@ -258,11 +260,7 @@ class EspBleController {
         if (!advRxQueue)
             advRxQueue = xQueueCreate(RX_QUEUE_DEPTH, sizeof(AdvRxItem));
 
-        esp_err_t nvsErr = nvs_flash_init();
-        if (nvsErr == ESP_ERR_NVS_NO_FREE_PAGES || nvsErr == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-            nvs_flash_erase();
-            nvs_flash_init();
-        }
+        pxt_nvs_ensure_init();
 
         if (nimble_port_init() != ESP_OK)
             return;
@@ -301,7 +299,7 @@ class EspBleController {
         ensureInit();
         beaconAdvertising = false;
         uartAdvertising = true;
-        startUartAdvertisingLocked();
+        beginUartAdvertising();
     }
 
     int uartWriteBuffer(Buffer data) {
@@ -348,7 +346,7 @@ class EspBleController {
         beaconIntervalUnits = (uint16_t)((intervalMs * 1000) / 625);
         uartAdvertising = false;
         beaconAdvertising = true;
-        startBeaconAdvertisingLocked();
+        beginBeaconAdvertising();
     }
 
     void stopAdvertising() {
@@ -361,7 +359,7 @@ class EspBleController {
     void startScanning() {
         ensureInit();
         scanning = true;
-        startScanningLocked();
+        beginScanning();
     }
 
     void stopScanning() {

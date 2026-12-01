@@ -7,6 +7,7 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_private/system_internal.h"
+#include "nvs_flash.h"
 
 static void reset_pin(PinName p) {
     if (p != -1)
@@ -129,5 +130,18 @@ extern "C" int pxt_802154_claim(int mode) {
     if (claimed == 0)
         claimed = mode;
     return claimed == mode ? 0 : -1;
+}
+
+extern "C" void pxt_nvs_ensure_init(void) {
+    static bool nvsInitialized = false;
+    if (nvsInitialized)
+        return;
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    if (err == ESP_OK)
+        nvsInitialized = true;
 }
 

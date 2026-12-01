@@ -212,6 +212,15 @@ namespace net {
 
     }
 
+    /**
+     * Switch between the onboard ceramic antenna (false) and external U.FL antenna (true) on supported boards (e.g. XIAO ESP32-C6).
+     */
+    //% blockId=net_use_external_antenna block="use external Wi-Fi antenna %external"
+    //% group="Wi-Fi" weight=10 advanced=true
+    export function useExternalAntenna(external: boolean): void {
+        _wifi.setExternalAntenna(external)
+    }
+
     // initialize Net.instance
     new net.Net(() => new WifiController())
 }

@@ -9,7 +9,6 @@
 #include "esp_openthread_types.h"
 #include "esp_vfs_eventfd.h"
 #include "freertos/queue.h"
-#include "nvs_flash.h"
 #include "openthread/dataset.h"
 #include "openthread/instance.h"
 #include "openthread/ip6.h"
@@ -19,6 +18,7 @@
 #endif
 
 extern "C" int pxt_802154_claim(int mode);
+extern "C" void pxt_nvs_ensure_init(void);
 
 namespace _thread {
 
@@ -27,8 +27,11 @@ static constexpr int THREAD_EVT_PACKET = 1;
 static constexpr int THREAD_EVT_ROLE_CHANGED = 2;
 
 static constexpr uint16_t THREAD_INTERCOMM_PORT = 12350;
+static constexpr const char *THREAD_MULTICAST_ADDR = "ff03::1";
 static constexpr int MAX_THREAD_PACKET_LEN = 240;
 static constexpr uint32_t RX_QUEUE_DEPTH = 16;
+static constexpr uint32_t OT_TASK_STACK_BYTES = 6144;
+static constexpr UBaseType_t OT_TASK_PRIORITY = 5;
 
 /** Get event source ID for Thread events. */
 //%
@@ -97,11 +100,7 @@ class EspThreadController {
         if (!rxQueue)
             rxQueue = xQueueCreate(RX_QUEUE_DEPTH, sizeof(ThreadRxItem));
 
-        esp_err_t nvsErr = nvs_flash_init();
-        if (nvsErr == ESP_ERR_NVS_NO_FREE_PAGES || nvsErr == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-            nvs_flash_erase();
-            nvs_flash_init();
-        }
+        pxt_nvs_ensure_init();
 
         (void)esp_netif_init();
         esp_err_t evErr = esp_event_loop_create_default();
@@ -142,10 +141,10 @@ class EspThreadController {
         otUdpBind(ot, &udpSocket, &bindAddr, OT_NETIF_THREAD_HOST);
 
         otIp6Address mcastAddr = {};
-        otIp6AddressFromString("ff03::1", &mcastAddr);
+        otIp6AddressFromString(THREAD_MULTICAST_ADDR, &mcastAddr);
         otIp6SubscribeMulticastAddress(ot, &mcastAddr);
 
-        xTaskCreate(otMainTask, "ot_main", 6144, NULL, 5, NULL);
+        xTaskCreate(otMainTask, "ot_main", OT_TASK_STACK_BYTES, NULL, OT_TASK_PRIORITY, NULL);
         initialized = true;
         return true;
     }
@@ -237,7 +236,7 @@ class EspThreadController {
         if (msg) {
             if (otMessageAppend(msg, data->data, (uint16_t)data->length) == OT_ERROR_NONE) {
                 otMessageInfo info = {};
-                otIp6AddressFromString("ff03::1", &info.mPeerAddr);
+                otIp6AddressFromString(THREAD_MULTICAST_ADDR, &info.mPeerAddr);
                 info.mPeerPort = THREAD_INTERCOMM_PORT;
                 if (otUdpSend(ot, &udpSocket, msg, &info) == OT_ERROR_NONE) {
                     res = (int)data->length;

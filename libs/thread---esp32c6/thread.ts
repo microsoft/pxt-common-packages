@@ -13,6 +13,32 @@ namespace thread {
     let valHandler: (name: string, value: number) => void;
     let rxRegistered = false;
 
+    function dispatchPacket(pkt: Buffer): void {
+        if (pkt.length < 2)
+            return;
+        const kind = pkt[0];
+        if (kind === PKT_TYPE_STRING) {
+            const topicLen = pkt[1];
+            if (2 + topicLen >= pkt.length)
+                return;
+            const msgLen = pkt[2 + topicLen];
+            if (3 + topicLen + msgLen > pkt.length)
+                return;
+            if (strHandler) {
+                const topic = pkt.slice(2, topicLen).toString();
+                const msg = pkt.slice(3 + topicLen, msgLen).toString();
+                strHandler(topic, msg);
+            }
+        } else if (kind === PKT_TYPE_VALUE) {
+            const nameLen = pkt[1];
+            if (2 + nameLen + 8 <= pkt.length && valHandler) {
+                const name = pkt.slice(2, nameLen).toString();
+                const value = pkt.getNumber(NumberFormat.Float64LE, 2 + nameLen);
+                valHandler(name, value);
+            }
+        }
+    }
+
     function ensureRxHandler(): void {
         if (rxRegistered)
             return;
@@ -20,25 +46,7 @@ namespace thread {
         control.onEvent(_thread.eventID(), EVT_PACKET, () => {
             let pkt = _thread.readPacket();
             while (pkt) {
-                if (pkt.length >= 2) {
-                    const kind = pkt[0];
-                    if (kind === PKT_TYPE_STRING) {
-                        const topicLen = pkt[1];
-                        if (2 + topicLen < pkt.length && strHandler) {
-                            const topic = pkt.slice(2, topicLen).toString();
-                            const msgLen = pkt[2 + topicLen];
-                            const msg = pkt.slice(3 + topicLen, msgLen).toString();
-                            strHandler(topic, msg);
-                        }
-                    } else if (kind === PKT_TYPE_VALUE) {
-                        const nameLen = pkt[1];
-                        if (2 + nameLen + 8 <= pkt.length && valHandler) {
-                            const name = pkt.slice(2, nameLen).toString();
-                            const value = pkt.getNumber(NumberFormat.Float64LE, 2 + nameLen);
-                            valHandler(name, value);
-                        }
-                    }
-                }
+                dispatchPacket(pkt);
                 pkt = _thread.readPacket();
             }
         });
