@@ -6,9 +6,11 @@
 #include "hardware/clocks.h"
 #include "hardware/structs/rosc.h"
 #include "hardware/structs/sio.h"
+#include "hardware/structs/psm.h"
+#include "hardware/structs/scb.h"
 #include "hardware/sync.h"
 #include "hardware/irq.h"
-#include "pico/multicore.h"
+#include "hardware/pio.h"
 #include "pico/time.h"
 
 namespace pxt {
@@ -71,7 +73,7 @@ stwParkCurrentCore() {
         "mov r7, r11\n"
         "push {r4-r7}\n"
         "mov r0, sp\n"
-        "bl %0\n"
+        "bl %c0\n"
         "pop {r4-r7}\n"
         "mov r8, r4\n"
         "mov r9, r5\n"
@@ -305,13 +307,49 @@ static void core1Entry() {
     }
 }
 
+static void launchCore1WithStack(void (*entry)(void), uint32_t *stackBottom, size_t stackSizeBytes) {
+    psm_hw->frce_off = PSM_FRCE_OFF_PROC1_BITS;
+    while (!(psm_hw->frce_off & PSM_FRCE_OFF_PROC1_BITS))
+        tight_loop_contents();
+    psm_hw->frce_off = 0;
+
+    while (sio_hw->fifo_st & SIO_FIFO_ST_VLD_BITS)
+        (void)sio_hw->fifo_rd;
+
+    uintptr_t sp = ((uintptr_t)stackBottom + stackSizeBytes) & ~(uintptr_t)0x7;
+    const uint32_t cmd_sequence[6] = {
+        0, 0, 1,
+        (uint32_t)scb_hw->vtor,
+        (uint32_t)sp,
+        (uint32_t)entry
+    };
+
+    int seq = 0;
+    do {
+        uint32_t cmd = cmd_sequence[seq];
+        if (!cmd) {
+            while (sio_hw->fifo_st & SIO_FIFO_ST_VLD_BITS)
+                (void)sio_hw->fifo_rd;
+            __sev();
+        }
+        while (!(sio_hw->fifo_st & SIO_FIFO_ST_RDY_BITS))
+            tight_loop_contents();
+        sio_hw->fifo_wr = cmd;
+        __sev();
+        while (!(sio_hw->fifo_st & SIO_FIFO_ST_VLD_BITS))
+            __wfe();
+        uint32_t response = sio_hw->fifo_rd;
+        seq = (response == cmd) ? (seq + 1) : 0;
+    } while (seq < 6);
+}
+
 void startSecondaryCores() {
     if (core1Launched)
         return;
     if (numCore1StartActions == 0 && numCore1ForeverActions == 0)
         return;
     core1Launched = true;
-    multicore_launch_core1_with_stack(core1Entry, core1Stack, sizeof(core1Stack));
+    launchCore1WithStack(core1Entry, core1Stack, sizeof(core1Stack));
     while (!core1Active) {
         tight_loop_contents();
     }
@@ -373,6 +411,78 @@ int *getBootloaderConfigData() {
     }
 
     return cached;
+}
+
+// ---------------------------------------------------------------------------
+// RP2040 PIO WS2812B (NeoPixel) Driver @ 800 kHz
+// ---------------------------------------------------------------------------
+static const uint16_t ws2812_pio_instructions[] = {
+    0x6221, //  0: out    x, 1            side 0 [2]  (T3=3)
+    0x1123, //  1: jmp    !x, 3           side 1 [1]  (T1=2)
+    0x1400, //  2: jmp    0               side 1 [4]  (T2=5)
+    0xa442, //  3: nop                    side 0 [4]  (T2=5)
+};
+
+static const struct pio_program ws2812_pio_program = {
+    .instructions = ws2812_pio_instructions,
+    .length = 4,
+    .origin = -1,
+};
+
+void rp2040NeopixelSendBuffer(int gpio, const uint8_t *data, unsigned length) {
+    if (gpio < 0 || gpio >= DEV_NUM_PINS || !data || !length)
+        return;
+
+    PIO pios[2] = {pio0, pio1};
+    PIO chosenPio = NULL;
+    int sm = -1;
+    uint offset = 0;
+
+    for (int i = 0; i < 2; ++i) {
+        PIO p = pios[i];
+        if (!pio_can_add_program(p, &ws2812_pio_program))
+            continue;
+        int candidate = pio_claim_unused_sm(p, false);
+        if (candidate >= 0) {
+            chosenPio = p;
+            sm = candidate;
+            offset = pio_add_program(p, &ws2812_pio_program);
+            break;
+        }
+    }
+
+    if (!chosenPio || sm < 0)
+        return;
+
+    pio_gpio_init(chosenPio, (uint)gpio);
+    pio_sm_set_consecutive_pindirs(chosenPio, (uint)sm, (uint)gpio, 1, true);
+
+    pio_sm_config c = pio_get_default_sm_config();
+    sm_config_set_wrap(&c, offset + 0, offset + 3);
+    sm_config_set_sideset(&c, 1, false, false);
+    sm_config_set_sideset_pins(&c, (uint)gpio);
+    sm_config_set_out_shift(&c, false, true, 8);
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+
+    float div = (float)clock_get_hz(clk_sys) / 8000000.0f;
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(chosenPio, (uint)sm, offset, &c);
+    pio_sm_set_enabled(chosenPio, (uint)sm, true);
+
+    for (unsigned i = 0; i < length; ++i) {
+        pio_sm_put_blocking(chosenPio, (uint)sm, ((uint32_t)data[i]) << 24);
+    }
+
+    // Wait for TX FIFO to drain and last byte + >50us WS2812B reset latch
+    while (!pio_sm_is_tx_fifo_empty(chosenPio, (uint)sm)) {
+        tight_loop_contents();
+    }
+    sleep_us(80);
+
+    pio_sm_set_enabled(chosenPio, (uint)sm, false);
+    pio_remove_program(chosenPio, &ws2812_pio_program, offset);
+    pio_sm_unclaim(chosenPio, (uint)sm);
 }
 
 } // namespace pxt
