@@ -16,12 +16,13 @@
 
 #if defined(NRF52840) || defined(NRF52833)
 #define DEV_NUM_PINS 48
+#define DEV_PWM_PINS 0xffffffffffffULL // all P0 and P1 pins support PWM
 #else
 #define DEV_NUM_PINS 32
+#define DEV_PWM_PINS 0x0000ffffffffULL // all P0 pins support PWM
 #endif
 
-#define DEV_PWM_PINS 0x0000ffffffffULL // all pins are PWM pins it seems
-#define DEV_AIN_PINS 0x0000f000001fULL
+#define DEV_AIN_PINS 0x0000f000003cULL // AIN0-AIN7: P0.02-P0.05, P0.28-P0.31
 
 // Codal doesn't yet distinguish between PWM and AIN
 #define DEV_ANALOG_PINS (DEV_PWM_PINS | DEV_AIN_PINS)
