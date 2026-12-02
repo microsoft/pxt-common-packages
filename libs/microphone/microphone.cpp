@@ -32,7 +32,7 @@ void onLoudSound(Action handler) {
 int soundLevel() {
     auto level = pxt::getMicrophoneLevel();
     if (NULL == level)
-        return MICROPHONE_MIN;        
+        return 0;
     const int micValue = level->getValue();
     const int scaled = max(MICROPHONE_MIN, min(micValue, MICROPHONE_MAX)) - MICROPHONE_MIN;
     return min(0xff, scaled * 0xff / (MICROPHONE_MAX - MICROPHONE_MIN));
