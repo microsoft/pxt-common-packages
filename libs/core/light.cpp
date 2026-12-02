@@ -102,7 +102,9 @@ void neopixelSendData(DevicePin *pin, int mode, const uint8_t *data, unsigned le
     if (!pin || !length)
         return;
 
-#if BITBANG_SUPPORTED
+#if defined(RP2040_PIO_NEOPIXEL)
+    pxt::rp2040NeopixelSendBuffer((int)pin->name, data, length);
+#elif BITBANG_SUPPORTED
     if (SPI_SUPPORTED && length > NEOPIXEL_MIN_LENGTH_FOR_SPI && isValidMOSIPin(pin))
         spiNeopixelSendBuffer(pin, data, length);
     else

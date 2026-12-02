@@ -610,6 +610,7 @@ namespace music {
     }
 
     export function playInstructions(when: number, instructions: Buffer) {
+        initVolume();
         queuePlayInstructions(when, instructions);
     }
 

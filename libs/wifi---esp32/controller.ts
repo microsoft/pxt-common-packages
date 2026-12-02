@@ -18,6 +18,21 @@ namespace net {
             control.internalOnEvent(_wifi.eventID(), WifiEvent.GotIP, () => {
                 this.setConnected(true)
             })
+            control.internalOnEvent(_wifi.eventID(), WifiEvent.APStarted, () => {
+                this.emitEvent(ControllerEvent.APStarted)
+            })
+            control.internalOnEvent(_wifi.eventID(), WifiEvent.APStopped, () => {
+                this.emitEvent(ControllerEvent.APStopped)
+            })
+            control.internalOnEvent(_wifi.eventID(), WifiEvent.APStationConnected, () => {
+                this.emitEvent(ControllerEvent.APStationConnected)
+            })
+            control.internalOnEvent(_wifi.eventID(), WifiEvent.APStationDisconnected, () => {
+                this.emitEvent(ControllerEvent.APStationDisconnected)
+            })
+            control.internalOnEvent(_wifi.eventID(), WifiEvent.DashboardUpdated, () => {
+                this.emitEvent(ControllerEvent.DashboardUpdated)
+            })
         }
 
         private scanDone() {
@@ -70,6 +85,52 @@ namespace net {
             return _wifi.isLoginServerEnabled()
         }
 
+        public startAP(ssid: string, password: string = "", channel: number = 1, maxConnections: number = 4): boolean {
+            const res = _wifi.startAP(ssid, password, channel, maxConnections)
+            if (res != 0) {
+                control.dmesg(`startAP [${ssid}] failed: ${res}`)
+                return false
+            }
+            control.dmesg(`SoftAP [${ssid}] started`)
+            return true
+        }
+
+        public stopAP(): void {
+            _wifi.stopAP()
+        }
+
+        public isAPEnabled(): boolean {
+            return _wifi.isAPEnabled()
+        }
+
+        get apIPaddress(): Buffer {
+            return _wifi.isAPEnabled() ? _wifi.apIpInfo().slice(0, 4) : undefined
+        }
+
+        get apStationCount(): number {
+            return _wifi.apStationCount()
+        }
+
+        public dashboardStart(title: string, captivePortal: boolean): void {
+            _wifi.dashboardStart(title, captivePortal)
+        }
+
+        public dashboardStop(): void {
+            _wifi.dashboardStop()
+        }
+
+        public dashboardClear(): void {
+            _wifi.dashboardClear()
+        }
+
+        public dashboardUpsertWidget(id: number, kind: number, label: string, minVal: number, maxVal: number, value: number, text: string): void {
+            _wifi.dashboardUpsertWidget(id, kind, label, minVal, maxVal, value, text)
+        }
+
+        public dashboardNextEvent(): Buffer {
+            return _wifi.dashboardNextEvent()
+        }
+
         public disconnectAP() {
             _wifi.disconnect()
         }
@@ -97,12 +158,21 @@ namespace net {
             return true
         }
 
+        private formatDestinationHost(dest: string | Buffer): string {
+            if (typeof dest === "string")
+                return dest
+            if (dest && dest.length === 4)
+                return `${dest[0]}.${dest[1]}.${dest[2]}.${dest[3]}`
+            throw "connection by IP not supported"
+        }
+
         public socketConnect(socket_num: number, dest: string | Buffer, port: number, conn_mode = TCP_MODE): boolean {
-            if (conn_mode != TLS_MODE)
-                throw "only TLS supported for now"
-            if (typeof dest != "string")
-                throw "connection by IP not supported in TLS mode"
-            return this.logError("connect", _wifi.socketConnectTLS(socket_num, dest, port))
+            const host = this.formatDestinationHost(dest)
+            if (conn_mode == TLS_MODE)
+                return this.logError("connect", _wifi.socketConnectTLS(socket_num, host, port))
+            if (conn_mode == UDP_MODE)
+                return this.logError("connect", _wifi.socketConnectUDP(socket_num, host, port))
+            return this.logError("connect", _wifi.socketConnectTCP(socket_num, host, port))
         }
 
         public socketWrite(socket_num: number, buffer: Buffer): void {
@@ -140,6 +210,15 @@ namespace net {
         public dataAvailableSrc(socket_num: number): number { return _wifi.eventID(); }
         public dataAvailableValue(socket_num: number): number { return 1000 + socket_num; }
 
+    }
+
+    /**
+     * Switch between the onboard ceramic antenna (false) and external U.FL antenna (true) on supported boards (e.g. XIAO ESP32-C6).
+     */
+    //% blockId=net_use_external_antenna block="use external Wi-Fi antenna %external"
+    //% group="Wi-Fi" weight=10 advanced=true
+    export function useExternalAntenna(external: boolean): void {
+        _wifi.setExternalAntenna(external)
     }
 
     // initialize Net.instance
